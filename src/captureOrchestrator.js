@@ -11,13 +11,12 @@ import { launchSession, ensureLoggedIn, isLoggedIn } from './browser/session.js'
 import { getContentTitle } from './browser/navigator.js';
 import { openPage, capturePage } from './browser/pageCapture.js';
 import { DriveClient, md5OfFile } from './drive/driveClient.js';
+import { shotsFolderName, shotDoneIds } from './drive/progress.js';
 import { loadCatalog } from './core/catalog.js';
 import { siteForItems } from './sites/index.js';
 import { resolveAccount } from './core/sources.js';
 import { sanitize } from './core/filename.js';
 import { notifyFail, notifyLogin, notifyStopped, notifyCaptured } from './core/notify.js';
-
-export const shotsFolderName = (catalogName) => `${catalogName}-shots`;
 
 export async function run(catalogName, { reverse = false, account = '' } = {}) {
   if (!config.drive.rootFolder) throw new Error('GDRIVE_ROOT 미설정 — .env 에 GDRIVE_ROOT 를 지정하세요.');
@@ -33,12 +32,8 @@ export async function run(catalogName, { reverse = false, account = '' } = {}) {
   const drive = new DriveClient();
   const rootId = await drive.ensureFolder(config.drive.rootFolder);
   const folderId = await drive.ensureFolder(shotsFolderName(catalogName), rootId);
-  // 완료 기준 = complete 표식이 붙은 파일이 있음. 분할 캡처가 중간에 끊긴 항목(표식 없음)은
-  // 완료로 치지 않고 다음에 다시 캡처한다.
-  const doneIds = new Set(
-    (await drive.listFiles(folderId)).filter((f) => f.appProperties?.complete === '1')
-      .map((f) => f.appProperties.contentId).filter(Boolean),
-  );
+  // 완료 기준 = complete 표식이 붙은 파일이 있음 (분할 캡처가 끊긴 항목은 다시 캡처)
+  const doneIds = shotDoneIds(await drive.listFiles(folderId));
 
   // 녹화와 달리 skip='novideo' 를 거르지 않는다 — 영상이 없어도 페이지는 캡처 대상이다.
   const todo = config.force ? [...items] : items.filter((i) => !doneIds.has(i.id));

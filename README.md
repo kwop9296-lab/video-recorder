@@ -160,6 +160,7 @@ pnpm start no1-stock
 - 사이트 목록에서 사라진 항목(비공개 전환 등)도 지우지 않고 맨 아래에 남긴다.
 - 새 대상이 생기면 다른 이름으로: `pnpm urls "<다른카테고리URL>" other-name` → `pnpm start other-name`
 - 이름↔URL 매핑은 `data/sources.json`에 쌓인다(`data/`는 git 제외 → **PC별 로컬 설정**). 같은 이름을 다른 URL로 다시 돌리면 그 URL로 갱신된다.
+- 출력의 완료 표시(✅/⬜)는 catalog **용도에 맞는 드라이브 폴더** 기준이다 — 아래 [용도](#catalog-용도-mode---녹화캡처-분리) 참고.
 - `pnpm urls all`은 한 대상이 실패해도 멈추지 않고 나머지를 계속 돌린 뒤, 맨 끝에 이름별 `신규/남음` 요약을 찍는다.
 - ⚠ **같은 사이트의 명령을 동시에 돌리지 말 것** — 사이트별로 브라우저 프로필이 하나라, 나중 실행이 돌아가던 창에 빈 탭을 열어 창 제목이 바뀌고 **OBS 캡처가 끊긴다**. 실수로 겹치면 나중 명령이 `자동화 브라우저가 이미 실행 중입니다` 로 멈추도록 막아두었다. (네이버 녹화 + 나인뷰 캡처처럼 **다른 사이트**끼리는 프로필이 달라 동시에 돌려도 된다)
 - **테스트**: `.env`의 `MAX_RECORD_SEC=60` 이면 각 영상을 60초만 녹화. 실제 운영은 **비워둔다**.
@@ -196,6 +197,27 @@ pnpm shot drmroad
 - 임시로 다른 계정으로 돌려보고 싶으면 `--account=` 를 붙이거나 `.env`/환경변수 `PROFILE` 을 쓴다 (우선순위: `--account` > `PROFILE` > catalog에 기록된 값).
 - 계정 이름은 폴더명이 되므로 영문·숫자·`-`·`_` 만 남는다 (`Sub 2` → `sub-2`).
 
+#### catalog 용도 (`--mode`) — 녹화/캡처 분리
+
+catalog마다 **녹화만 / 캡처만 / 둘 다** 중 무엇을 하는지 적어둔다. **등록할 때 한 번만** 지정하면 이후 자동.
+
+```powershell
+pnpm urls "<카테고리URL>" gold-reports --mode=shot   # 캡처 전용으로 등록
+pnpm urls fire --mode=both                          # 이미 등록된 catalog의 용도만 변경 (URL·계정은 그대로)
+pnpm urls                                           # 목록에 [녹화] / [캡처 전용] / [녹화+캡처] 로 표시
+```
+
+| mode | 용도 | 쓰는 명령 | 드라이브 폴더 |
+|---|---|---|---|
+| `video` (기본) | 녹화만 | `pnpm start` | `<catalog>` |
+| `shot` | 캡처만 | `pnpm shot` | `<catalog>-shots` |
+| `both` | 둘 다 | 둘 다 | 둘 다 |
+
+- `pnpm urls` 는 용도에 맞는 폴더의 진행만 보여준다. `both` 는 항목마다 `녹화 캡처` 두 칸(예: `✅⬜`).
+- `pnpm urls` 는 드라이브 폴더를 **찾기만 하고 만들지 않는다.** 폴더는 `start`/`shot` 이 실제로 올릴 때 생긴다 → 안 쓰는 빈 폴더가 안 생긴다.
+- 용도와 안 맞는 명령은 **시작 전에 멈춘다** (예: 캡처 전용에 `pnpm start` → OBS·브라우저를 띄우지 않고 맞는 명령을 안내).
+- `mode` 를 안 적은 catalog는 `video`. `sources.json` 에 등록되지 않은 catalog는 용도를 모르므로 막지 않는다.
+
 ### 페이지 캡처 (`pnpm shot`)
 
 영상 대신 **페이지 자체를 PNG로 캡처**하는 별도 모드. catalog는 녹화와 **같은 것을 쓴다**.
@@ -227,8 +249,9 @@ pnpm shot no1-stock
 | `pnpm urls` | 등록된 이름/URL 목록 보기 |
 | `pnpm signin <사이트\|catalog\|URL>` | 그 사이트 프로필에 로그인 창 띄우기 (최초 1회·세션 만료 시). 예: `pnpm signin najuda` |
 | `--account=<이름>` | 위 `urls`/`shot`/`start`/`login` 공통 옵션 — 같은 사이트의 다른 아이디. 등록 시 한 번 주면 이후 자동 |
-| `pnpm start [catalog] [reverse]` | catalog의 미완료 녹화 → 드라이브 업로드 (catalog 하나면 이름 생략 가능). `reverse`(=`-r`/`desc`): 아래에서부터 녹화 |
-| `pnpm shot [catalog] [reverse]` | catalog 페이지를 PNG로 캡처 → `<catalog>-shots` 폴더에 업로드. OBS 불필요. 인자 규칙은 `start`와 동일 |
+| `pnpm urls <catalog> --mode=<video\|shot\|both>` | catalog 용도 지정/변경 (녹화만·캡처만·둘 다). 등록 시 한 번 주면 이후 자동 |
+| `pnpm start [catalog] [reverse]` | catalog의 미완료 녹화 → 드라이브 업로드 (catalog 하나면 이름 생략 가능). `reverse`(=`-r`/`desc`): 아래에서부터 녹화. 용도가 `shot` 이면 거부 |
+| `pnpm shot [catalog] [reverse]` | catalog 페이지를 PNG로 캡처 → `<catalog>-shots` 폴더에 업로드. OBS 불필요. 인자 규칙은 `start`와 동일. 용도가 `video` 면 거부 |
 | `pnpm obs:check [--rec]` | OBS 연결/해상도 확인 (`--rec`: 5초 테스트 녹화) |
 | `pnpm setup:window "<URL>"` | OBS 설정용으로 Edge 창을 재생만 시켜 띄움 (녹화 X) |
 | `pnpm spike ["<URL>"]` | 플레이어 신호/컨트롤 관찰용 대화형 도구 (디버깅) |
@@ -296,8 +319,8 @@ pnpm start no1-stock reverse
 ```
 video-recorder/
 ├─ .env                      # 설정(비밀값 포함, git 제외)
-├─ data/catalogs/<이름>.json  # 종류별 작업 큐 [{id,title,url,skip?,done?}]
-├─ data/sources.json         # 이름 → { 목록 URL, 계정 } (pnpm urls <이름> 용, git 제외)
+├─ data/catalogs/<이름>.json  # 종류별 작업 큐 [{id,title,url,skip?,done?,shot?}]  (done=녹화·shot=캡처 스냅샷)
+├─ data/sources.json         # 이름 → { 목록 URL, 계정, 용도 } (pnpm urls <이름> 용, git 제외)
 ├─ recordings/               # 로컬 보관본 <제목>.mkv
 ├─ captures/<catalog>/       # 로컬 캡처본 <제목>.png
 ├─ .userdata-msedge/         # Edge 프로필(네이버 로그인 세션, git 제외)
@@ -313,11 +336,11 @@ video-recorder/
    ├─ captureOrchestrator.js # 지휘(캡처): 미완료 순회→PNG 캡처→업로드
    ├─ browser/               # session(로그인)·navigator·videoProbe(재생/신호)·pageCapture
    ├─ recorder/obsRecorder   # OBS 제어
-   ├─ drive/                 # 구글 드라이브(OAuth+업로드)
+   ├─ drive/                 # 구글 드라이브(OAuth+업로드) · progress(폴더 이름·완료 판정)
    └─ core/                  # config·catalog·sources(이름→URL)·notify(ntfy)·logger·filename
 
-구글 드라이브:  내 드라이브 / <GDRIVE_ROOT> / <catalog>       / <제목>.mkv   ← 녹화
-              내 드라이브 / <GDRIVE_ROOT> / <catalog>-shots / <제목>.png   ← 캡처
+구글 드라이브:  내 드라이브 / <GDRIVE_ROOT> / <catalog>       / <제목>.mkv   ← 녹화 (mode video·both)
+              내 드라이브 / <GDRIVE_ROOT> / <catalog>-shots / <제목>.png   ← 캡처 (mode shot·both)
 ```
 
 ---

@@ -59,18 +59,29 @@ export class DriveClient {
     this.drive = google.drive({ version: 'v3', auth: createOAuthClient() });
   }
 
-  // 이름의 폴더를 찾거나(없으면) 생성. drive.file 스코프라 "앱이 만든" 폴더만 보임.
-  // 조회→생성을 통째로 재시도한다 — 생성 응답만 유실됐어도 다시 조회하면 그 폴더가 잡힌다(중복 생성 방지).
-  async ensureFolder(name, parentId) {
+  async #lookupFolder(name, parentId) {
     const q = [
       "mimeType='application/vnd.google-apps.folder'",
       `name='${String(name).replace(/'/g, "\\'")}'`,
       'trashed=false',
       parentId ? `'${parentId}' in parents` : null,
     ].filter(Boolean).join(' and ');
+    const res = await this.drive.files.list({ q, fields: 'files(id,name)', spaces: 'drive', supportsAllDrives: true });
+    return res.data.files?.[0]?.id || null;
+  }
+
+  // 이름의 폴더를 찾기만 한다(없으면 null). 진행 상황 조회처럼 아무것도 올리지 않을 때 —
+  // 빈 폴더를 만들어 두지 않게.
+  async findFolder(name, parentId) {
+    return withRetry(`드라이브 폴더 '${name}'`, () => this.#lookupFolder(name, parentId));
+  }
+
+  // 이름의 폴더를 찾거나(없으면) 생성. drive.file 스코프라 "앱이 만든" 폴더만 보임.
+  // 조회→생성을 통째로 재시도한다 — 생성 응답만 유실됐어도 다시 조회하면 그 폴더가 잡힌다(중복 생성 방지).
+  async ensureFolder(name, parentId) {
     return withRetry(`드라이브 폴더 '${name}'`, async () => {
-      const res = await this.drive.files.list({ q, fields: 'files(id,name)', spaces: 'drive', supportsAllDrives: true });
-      if (res.data.files?.length) return res.data.files[0].id;
+      const found = await this.#lookupFolder(name, parentId);
+      if (found) return found;
       const created = await this.drive.files.create({
         requestBody: { name, mimeType: 'application/vnd.google-apps.folder', parents: parentId ? [parentId] : undefined },
         fields: 'id', supportsAllDrives: true,

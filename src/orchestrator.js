@@ -11,6 +11,7 @@ import { openContent, getContentTitle } from './browser/navigator.js';
 import { installProbe, VideoController } from './browser/videoProbe.js';
 import { ObsRecorder } from './recorder/obsRecorder.js';
 import { DriveClient, md5OfFile } from './drive/driveClient.js';
+import { videoFolderName, videoDoneIds } from './drive/progress.js';
 import { loadCatalog, setSkip } from './core/catalog.js';
 import { siteForItems } from './sites/index.js';
 import { resolveAccount } from './core/sources.js';
@@ -30,9 +31,9 @@ export async function run(catalogName, { reverse = false, account = '' } = {}) {
   log('☁ 드라이브 연결...');
   const drive = new DriveClient();
   const rootId = await drive.ensureFolder(config.drive.rootFolder);
-  const folderId = await drive.ensureFolder(catalogName, rootId);
+  const folderId = await drive.ensureFolder(videoFolderName(catalogName), rootId);
   // 완료 기준 = Drive에 그 콘텐츠 파일 존재. (로컬 파일 유무는 무관 — 로컬은 그냥 덮어쓰는 사본)
-  const doneIds = new Set((await drive.listFiles(folderId)).map((f) => f.appProperties?.contentId).filter(Boolean));
+  const doneIds = videoDoneIds(await drive.listFiles(folderId));
 
   const novideoN = items.filter((i) => i.skip === 'novideo').length;
   const todo = config.force

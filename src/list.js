@@ -1,10 +1,13 @@
 // 목록 가져오기 — 카테고리 목록 페이지에서 콘텐츠(제목+URL)를 긁어 종류별 catalog에 병합.
 //   pnpm urls "<목록페이지URL>" <catalog이름>   ← URL을 data/sources.json 에 자동 등록
 //   ... --account=<이름>                       ← 같은 사이트의 두 번째 아이디로 (한 번 등록하면 이후 자동)
+//   ... --mode=<video|shot|both>               ← 용도: 녹화만(기본)·캡처만·둘 다 (한 번 정하면 이후 자동)
 //   pnpm urls <catalog이름> [이름...]           ← 등록된 URL로 갱신 (여러 개 나열 가능)
 //   pnpm urls all                               ← 등록된 전부를 브라우저 한 번만 띄워 순차 갱신
 //   pnpm urls                                   ← 등록 목록 보기
 // 완료 여부는 Drive 기준이라, 병합해도 진행상황이 안 날아간다. 출력에 ✅/⬜/⏭(영상없음) 로 보여줌.
+// 진행은 용도(mode)에 맞는 폴더만 본다 — 녹화 <catalog>, 캡처 <catalog>-shots.
+// 폴더는 찾기만 하고 만들지 않는다(실제로 올리는 pnpm start / shot 이 만든다) → 안 쓰는 빈 폴더가 안 생긴다.
 // 순서는 매번 사이트 목록 순서(최신이 위)로 다시 잡는다 → 새 콘텐츠가 맨 위 + 최신부터 녹화.
 
 import 'dotenv/config';
@@ -12,9 +15,10 @@ import { config } from './core/config.js';
 import { log } from './core/logger.js';
 import { launchSession, ensureLoggedIn } from './browser/session.js';
 import { mergeCatalog, saveCatalog, catalogPath } from './core/catalog.js';
-import { loadSources, setSource, sourcesPath, accountFromArgv } from './core/sources.js';
+import { loadSources, setSource, sourcesPath, accountFromArgv, modeFromArgv, modeAllows, MODE_LABEL, MODES } from './core/sources.js';
 import { siteForUrl } from './sites/index.js';
 import { DriveClient } from './drive/driveClient.js';
+import { videoFolderName, shotsFolderName, videoDoneIds, shotDoneIds } from './drive/progress.js';
 
 const USAGE = [
   '사용법:',
@@ -24,10 +28,13 @@ const USAGE = [
   '  pnpm urls                              등록 목록 보기',
   '',
   '  --account=<이름>   같은 사이트의 다른 아이디로 (등록 시 기록 → 이후엔 안 붙여도 됨)',
+  '  --mode=<용도>      video(녹화만, 기본) · shot(캡처만) · both  (기록 → 이후엔 안 붙여도 됨)',
 ].join('\n');
 
 const isUrl = (s) => /^https?:\/\//i.test(s);
 const accountFlag = accountFromArgv();
+const modeFlag = modeFromArgv();
+if (modeFlag === null) { console.error(`--mode 값은 ${MODES.join(' / ')} 중 하나입니다.`); process.exit(1); }
 const argv = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const sources = await loadSources();
 const known = Object.keys(sources);
@@ -40,7 +47,7 @@ if (!argv.length) {
     console.log('\n등록된 catalog:');
     for (const n of known) {
       const acc = sources[n].account ? `  [계정: ${sources[n].account}]` : '';
-      console.log(`  ${n.padEnd(14)} ${sources[n].url}${acc}`);
+      console.log(`  ${n.padEnd(14)} [${MODE_LABEL[sources[n].mode]}] ${sources[n].url}${acc}`);
     }
     console.log(`\n📄 ${sourcesPath()}`);
   } else {
@@ -50,12 +57,16 @@ if (!argv.length) {
 } else if (isUrl(argv[0])) {
   const [url, name] = argv;
   if (!name) { console.error('catalog 이름이 없습니다.\n\n' + USAGE); process.exit(1); }
-  if (await setSource(name, url, accountFlag || null)) log(`📌 '${name}' 등록${accountFlag ? ` (계정 ${accountFlag})` : ''} — 다음부터는  pnpm urls ${name}`);
-  targets = [{ name, url, account: accountFlag }];
+  const mode = modeFlag || sources[name]?.mode || 'video';
+  if (await setSource(name, url, accountFlag || null, mode)) {
+    log(`📌 '${name}' 등록 [${MODE_LABEL[mode]}]${accountFlag ? ` (계정 ${accountFlag})` : ''} — 다음부터는  pnpm urls ${name}`);
+  }
+  targets = [{ name, url, account: accountFlag, mode }];
 } else if (argv.length === 1 && /^all$/i.test(argv[0]) && !sources.all) {
   // 'all'이라는 이름의 catalog가 실제로 등록돼 있으면 그건 이름으로 취급(아래 분기)
   if (!known.length) { console.error('등록된 URL이 없습니다.\n\n' + USAGE); process.exit(1); }
-  targets = known.map((name) => ({ name, url: sources[name].url, account: accountFlag || sources[name].account }));
+  if (modeFlag) { console.error('--mode 는 all 과 함께 쓸 수 없습니다 — catalog 이름을 지정하세요.'); process.exit(1); }
+  targets = known.map((name) => ({ name, url: sources[name].url, account: accountFlag || sources[name].account, mode: sources[name].mode }));
 } else {
   for (const name of argv) {
     const url = sources[name]?.url;
@@ -64,7 +75,9 @@ if (!argv.length) {
       console.error(`\n최초 1회만:  pnpm urls "<카테고리 목록URL>" ${name}`);
       process.exit(1);
     }
-    targets.push({ name, url, account: accountFlag || sources[name].account });
+    // --mode 로 용도 변경 (URL·계정은 그대로)
+    if (modeFlag && await setSource(name, url, null, modeFlag)) log(`📌 '${name}' 용도 → ${MODE_LABEL[modeFlag]}`);
+    targets.push({ name, url, account: accountFlag || sources[name].account, mode: modeFlag || sources[name].mode });
   }
 }
 
@@ -114,29 +127,41 @@ let drive = null;
 let rootId = null;
 try {
   drive = new DriveClient();
-  rootId = await drive.ensureFolder(config.drive.rootFolder);
+  rootId = await drive.findFolder(config.drive.rootFolder);
 } catch (e) {
   log('(드라이브 연결 실패 —', e.message, '· done 표시는 이전 스냅샷 유지)');
   drive = null;
 }
 
+// 완료 ID 조회 — 폴더는 찾기만 한다. 아직 없으면(한 번도 안 올림) 빈 Set, 조회 실패면 null.
+async function doneIdsIn(folderName, pick) {
+  if (!drive) return null;
+  try {
+    const folderId = rootId && (await drive.findFolder(folderName, rootId));
+    return folderId ? pick(await drive.listFiles(folderId)) : new Set();
+  } catch (e) {
+    log(`(드라이브 완료조회 실패 '${folderName}' —`, e.message, '· done 표시는 이전 스냅샷 유지)');
+    return null;
+  }
+}
+
+const modeOf = new Map(targets.map((t) => [t.name, t.mode || 'video']));
 const summary = [];
 for (const { name, items } of collected) {
   // catalog 병합 (사이트 순서로 재정렬 + 새 항목 추가, 기존 항목은 유실 없음)
   const { merged, added } = await mergeCatalog(name, items);
+  const mode = modeOf.get(name);
+  const wantVideo = modeAllows(mode, 'video');
+  const wantShot = modeAllows(mode, 'shot');
 
-  // Drive에서 완료 목록 조회해 ✅ 표시 (best-effort)
-  let doneIds = null;
-  if (drive) {
-    try {
-      const folderId = await drive.ensureFolder(name, rootId);
-      doneIds = new Set((await drive.listFiles(folderId)).map((f) => f.appProperties?.contentId).filter(Boolean));
-    } catch (e) { log(`(드라이브 완료조회 실패 '${name}' —`, e.message, '· done 표시는 이전 스냅샷 유지)'); }
-  }
+  // Drive에서 완료 목록 조회 (best-effort) — 용도에 해당하는 폴더만
+  const videoDone = wantVideo ? await doneIdsIn(videoFolderName(name), videoDoneIds) : null;
+  const shotDone = wantShot ? await doneIdsIn(shotsFolderName(name), shotDoneIds) : null;
 
   // 완료 스냅샷을 파일에도 남김(눈으로 확인용. 실제 기준은 Drive라 병합해도 안전).
-  // 조회 실패 시엔 덮어쓰지 않는다 — 전부 미완료로 보이는 오해 방지.
-  if (doneIds) for (const m of merged) m.done = doneIds.has(m.id);
+  // done = 녹화, shot = 캡처. 조회 실패 시엔 덮어쓰지 않는다 — 전부 미완료로 보이는 오해 방지.
+  if (videoDone) for (const m of merged) m.done = videoDone.has(m.id);
+  if (shotDone) for (const m of merged) m.shot = shotDone.has(m.id);
   await saveCatalog(name, merged);
 
   if (collected.length > 1) console.log(`\n════ ${name} ════`);
@@ -148,28 +173,44 @@ for (const { name, items } of collected) {
     console.log('\n🆕 신규 없음 (사이트 목록과 동일)');
   }
 
-  // 영상없음(skip)은 큐에서 빠지므로 '남음'에서도 뺀다 — pnpm start 의 집계와 숫자를 맞춘다.
-  const mark = (m) => (m.skip === 'novideo' ? '⏭' : m.done ? '✅' : '⬜');
+  // 녹화: 영상없음(skip)은 큐에서 빠지므로 '남음'에서도 뺀다 — pnpm start 의 집계와 숫자를 맞춘다.
+  // 캡처: 영상 유무와 무관하게 전 항목이 대상 — pnpm shot 의 집계와 같다.
+  const vMark = (m) => (m.skip === 'novideo' ? '⏭' : m.done ? '✅' : '⬜');
+  const sMark = (m) => (m.shot ? '✅' : '⬜');
+  const mark = (m) => [wantVideo && vMark(m), wantShot && sMark(m)].filter(Boolean).join('');
   const doneN = merged.filter((m) => m.done).length;
   const novideoN = merged.filter((m) => m.skip === 'novideo').length;
   const todoN = merged.filter((m) => !m.done && m.skip !== 'novideo').length;
-  const stale = doneIds ? '' : ' · (완료수=이전 스냅샷)';
-  console.log(`\ncatalog '${name}': 총 ${merged.length} · 완료 ${doneN} · 영상없음 ${novideoN} · 남음 ${todoN}${stale}`);
+  const shotN = merged.filter((m) => m.shot).length;
+  const shotTodoN = merged.length - shotN;
+  const videoText = `완료 ${doneN} · 영상없음 ${novideoN} · 남음 ${todoN}`;
+  const shotText = `완료 ${shotN} · 남음 ${shotTodoN}`;
+  const progress = mode === 'both' ? `녹화 ${videoText}  |  캡처 ${shotText}` : wantShot ? shotText : videoText;
+  const stale = (wantVideo && !videoDone) || (wantShot && !shotDone) ? ' · (완료수=이전 스냅샷)' : '';
+  console.log(`\ncatalog '${name}' [${MODE_LABEL[mode]}]: 총 ${merged.length} · ${progress}${stale}`);
+  if (mode === 'both') console.log('  (앞: 녹화 · 뒤: 캡처)');
   const limit = collected.length > 1 ? 10 : 40; // 여러 개 갱신할 땐 목록을 짧게
   merged.slice(0, limit).forEach((m) => console.log(`  ${mark(m)} ${m.title}`));
   if (merged.length > limit) console.log(`  ... 외 ${merged.length - limit}개`);
   console.log(`\n📄 ${catalogPath(name)}`);
-  summary.push({ name, added: added.length, todo: todoN });
+  const todoText = mode === 'both' ? `녹화 ${todoN} / 캡처 ${shotTodoN}` : String(wantShot ? shotTodoN : todoN);
+  summary.push({ name, mode, added: added.length, todo: todoText });
 }
+
+// 다음 명령 안내 — 용도에 맞는 것만
+const nextCmds = (name, mode) => [
+  modeAllows(mode, 'video') && `녹화: pnpm start ${name}`,
+  modeAllows(mode, 'shot') && `캡처: pnpm shot ${name}`,
+].filter(Boolean).join('  ·  ');
 
 if (summary.length > 1) {
   console.log('\n════ 전체 요약 ════');
   for (const s of summary) {
-    console.log(`  ${s.name.padEnd(14)} 신규 ${String(s.added).padStart(3)} · 남음 ${String(s.todo).padStart(3)}`);
+    console.log(`  ${s.name.padEnd(14)} [${MODE_LABEL[s.mode]}] 신규 ${String(s.added).padStart(3)} · 남음 ${s.todo}`);
   }
-  console.log('\n→ 녹화:  pnpm start <이름>');
+  console.log('\n→ 녹화:  pnpm start <이름>  ·  캡처:  pnpm shot <이름>');
 } else if (summary.length === 1) {
-  console.log('→ 녹화:  pnpm start ' + summary[0].name);
+  console.log('→ ' + nextCmds(summary[0].name, summary[0].mode));
 }
 
 process.exit(0);
