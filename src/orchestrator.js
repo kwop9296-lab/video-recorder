@@ -134,7 +134,8 @@ async function recordOne(page, bus, obs, v) {
   log('  📄', title);
 
   await vc.startPlayback();               log('  ▶ 재생');
-  await vc.setQuality(config.quality);    log('  ⚙ 1080p');
+  const quality = await vc.setQuality(config.quality);
+  log(`  ⚙ ${quality}${quality !== config.quality ? ` (${config.quality} 없음 → 최대 화질로 대체)` : ''}`);
   await vc.enterFullscreen();             log('  ⛶ 전체화면');
 
   const duration = (await vc.state())?.dur || 0;

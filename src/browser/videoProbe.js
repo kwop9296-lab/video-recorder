@@ -129,23 +129,36 @@ export class VideoController {
     return false;
   }
 
-  // PrismPlayer: 톱니바퀴 → 해상도 → 1080p, videoWidth로 반영 확인
+  // PrismPlayer: 톱니바퀴 → 해상도 → 1080p, videoWidth로 반영 확인.
+  // 요청한 화질이 목록에 없으면(원본이 더 낮은 영상) 있는 것 중 가장 높은 화질로 내려간다.
+  // 실제로 선택한 라벨을 돌려준다.
   async setQuality(label = '1080p', timeout = 15000) {
     await this.hoverCenter(); // 컨트롤 표시 (스크롤 포함)
     await this.loc(this.sel.settingsButton).click({ timeout: 4000 });
     await sleep(350);
     await this.loc(this.sel.qualityHome).click({ timeout: 4000 });
     await sleep(350);
-    await this.frame.locator(this.sel.qualityItem, { hasText: label }).first().click({ timeout: 4000 });
 
+    const items = this.frame.locator(this.sel.qualityItem);
+    let chosen = label;
+    if (!(await items.filter({ hasText: label }).count())) {
+      const texts = await items.allInnerTexts();
+      const heights = texts.map((t) => ({ t: t.trim(), h: parseInt(t.match(/(\d{3,4})\s*p/i)?.[1] || '0', 10) }))
+        .filter((x) => x.h > 0).sort((a, b) => b.h - a.h);
+      if (!heights.length) throw new Error(`화질 ${label} 없음 (목록: ${texts.map((t) => t.trim()).join(', ') || '비어있음'})`);
+      chosen = heights[0].t.match(/\d{3,4}\s*p/i)[0].replace(/\s/g, '');
+    }
+    await items.filter({ hasText: chosen }).first().click({ timeout: 4000 });
+
+    const want = parseInt(chosen, 10) || 1080;
     const start = Date.now();
     while (Date.now() - start < timeout) {
       const s = await this.state();
-      if (s && s.vh >= 1080) return;
+      if (s && s.vh >= want) return chosen;
       await sleep(500);
     }
     const s = await this.state();
-    throw new Error(`화질 ${label} 반영 확인 실패 (현재 ${s?.vw}x${s?.vh})`);
+    throw new Error(`화질 ${chosen} 반영 확인 실패 (현재 ${s?.vw}x${s?.vh})`);
   }
 
   async enterFullscreen(timeout = 6000) {
